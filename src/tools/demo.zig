@@ -215,9 +215,13 @@ export fn GEN1_transitions(
     battle: *gen1.Battle(gen1.PRNG),
     c1: Choice,
     c2: Choice,
-    durations: gen1.Durations,
+    durations_bits: u64,
     cap: bool,
 ) Slice(gen1.Result) {
+    const durations: gen1.Durations = .{
+        .p1 = @bitCast(@as(u32, @truncate(durations_bits))),
+        .p2 = @bitCast(@as(u32, @truncate(durations_bits >> 32))),
+    };
     var seen: std.array_hash_map.Auto(gen1.Actions, Rational(u128)) = .empty;
     defer seen.deinit(allocator);
 
