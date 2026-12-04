@@ -1,98 +1,330 @@
+
 const std = @import("std");
 const pkmn = @import("pkmn");
+    
+const Stats = struct {
+    wins: usize = 0,
+    losses: usize = 0,
+    ties: usize = 0,
+    errors: usize = 0,
+    turns: usize = 0,
+};
 
-pub fn main(init: std.process.Init) !void {
-    // Set up required to be able to parse command line arguments
-    const allocator = init.arena.allocator();
-    const args = try init.minimal.args.toSlice(allocator);
 
-    // Expect that we have been given a decimal seed as our only argument
-    var err = std.Io.File.stderr().writer(init.io, &.{});
-    if (args.len != 2) {
-        try err.interface.print("Usage: {s} <seed>\n", .{args[0]});
-        std.process.exit(1);
-    }
-
-    const seed = std.fmt.parseUnsigned(u64, args[1], 10) catch {
-        try err.interface.print("Invalid seed: {s}\n", .{args[1]});
-        try err.interface.print("Usage: {s} <seed>\n", .{args[0]});
-        std.process.exit(1);
-    };
-
-    // Use Zig's system PRNG (`pkmn.PSRNG` is another option with a slightly different API)
-    var prng: std.Random.DefaultPrng = .init(seed);
-    var random = prng.random();
-    // Preallocate a small buffer for the choice options throughout the battle
+fn simulate(
+    random: std.Random,
+    stats: *Stats,
+) !void {
     var choices: [pkmn.CHOICES_SIZE]pkmn.Choice = undefined;
 
-    // `pkmn.gen1.Battle` can be tedious to initialize - the helper constructor used here
-    // fills in missing fields with intelligent defaults to cut down on boilerplate
     var battle = pkmn.gen1.helpers.Battle.init(
         random.int(u64),
+
+        // Player 1
         &.{
-            .{ .species = .Bulbasaur, .moves = &.{ .SleepPowder, .SwordsDance, .RazorLeaf, .BodySlam } },
-            .{ .species = .Charmander, .moves = &.{ .FireBlast, .FireSpin, .Slash, .Counter } },
-            .{ .species = .Squirtle, .moves = &.{ .Surf, .Blizzard, .BodySlam, .Rest } },
-            .{ .species = .Pikachu, .moves = &.{ .Thunderbolt, .ThunderWave, .Surf, .SeismicToss } },
-            .{ .species = .Rattata, .moves = &.{ .SuperFang, .BodySlam, .Blizzard, .Thunderbolt } },
-            .{ .species = .Pidgey, .moves = &.{ .DoubleEdge, .QuickAttack, .WingAttack, .MirrorMove } },
+            .{
+                .species = .Tauros,
+                .moves = &.{
+                    .BodySlam,
+                    .HyperBeam,
+                    .Blizzard,
+                    .Earthquake,
+                },
+            },
         },
+
+        // Player 2
         &.{
-            .{ .species = .Tauros, .moves = &.{ .BodySlam, .HyperBeam, .Blizzard, .Earthquake } },
-            .{ .species = .Chansey, .moves = &.{ .Reflect, .SeismicToss, .SoftBoiled, .ThunderWave } },
-            .{ .species = .Snorlax, .moves = &.{ .BodySlam, .Reflect, .Rest, .IceBeam } },
-            .{ .species = .Exeggutor, .moves = &.{ .SleepPowder, .Psychic, .Explosion, .DoubleEdge } },
-            .{ .species = .Starmie, .moves = &.{ .Recover, .ThunderWave, .Blizzard, .Thunderbolt } },
-            .{ .species = .Alakazam, .moves = &.{ .Psychic, .SeismicToss, .ThunderWave, .Recover } },
+            .{
+                .species = .Snorlax,
+                .moves = &.{
+                    .BodySlam,
+                    .Reflect,
+                    .Rest,
+                    .IceBeam,
+                },
+            },
         },
     );
 
-    // Preallocate a buffer for the log and create a `Log` handler which will write to it.
-    // `pkmn.LOGS_SIZE` is guaranteed to be large enough for a single update. This will only be
-    // written to if `-Dlog` is enabled - `pkmn.protocol.NULL` can be used to turn all of the
-    // logging into no-ops. Here we are using the optimized `pkmn.protocol.FixedLog` which should
-    // be more efficient than `pkmn.protocol.Log(std.Io.Writer.fixed([]u8))`, though that or a `Log`
-    // backed by some other `std.Io.Writer` would also work. This example doesn't demonstrate how to
-    // use `-Dchance` or `-Dcalc` so we just pass the no-op implementations here
-    var buf: [pkmn.LOGS_SIZE]u8 = undefined;
-    var writer: pkmn.protocol.Writer = .{ .buffer = &buf };
-    var options = pkmn.battle.options(
-        pkmn.protocol.FixedLog{ .writer = &writer },
-        pkmn.gen1.chance.NULL,
-        pkmn.gen1.calc.NULL,
-    );
+    var options = pkmn.gen1.NULL;
 
     var c1: pkmn.Choice = .{};
     var c2: pkmn.Choice = .{};
 
     var result = try battle.update(c1, c2, &options);
-    while (result.type == .None) : (result = try battle.update(c1, c2, &options)) {
-        // Here we would do something with the log data in buf if `-Dlog` were enabled
-        // _ = buf;
 
-        // `battle.choices` determines what the possible choices are - the simplest way to
-        // choose an option here is to just use the system PRNG to pick one at random
-        //
-        // Technically due to Generation I's Transform + Mirror Move/Metronome PP error if the
-        // battle contains Pokémon with a combination of Transform, Mirror Move/Metronome, and
-        // Disable its possible that there are no available choices (softlock), though this is
-        // impossible here given that our example battle involves none of these moves
-        c1 = choices[random.uintLessThan(u8, battle.choices(.P1, result.p1, &choices))];
-        c2 = choices[random.uintLessThan(u8, battle.choices(.P2, result.p2, &choices))];
+    while (result.type == .None) {
+        const n1 = battle.choices(
+            .P1, result.p1, &choices
+        );
 
-        // Reset the stream to cause the buffer to get reused
-        writer.reset();
+        if (n1 == 0) {
+            stats.errors += 1;
+            stats.turns += battle.turn;
+            return;
+        }
+
+        c1 = choices[random.uintLessThan(u8, n1)];
+
+        const n2 = battle.choices(
+            .P2, result.p2, &choices
+        );
+
+        if (n2 == 0) {
+            stats.errors += 1;
+            stats.turns += battle.turn;
+            return;
+        }
+
+        c2 = choices[random.uintLessThan(u8, n2)];
+
+        result = try battle.update(c1, c2, &options);
     }
 
-    // The result is from the perspective of P1
-    const msg = switch (result.type) {
-        .Win => "won by Player A",
-        .Lose => "won by Player B",
-        .Tie => "ended in a tie",
-        .Error => "encountered an error",
-        else => unreachable,
+    stats.turns += battle.turn;
+
+    switch (result.type) {
+        .Win => stats.wins += 1,
+        .Lose => stats.losses += 1,
+        .Tie => stats.ties += 1,
+        else => stats.errors += 1,
+    }
+}
+
+
+
+const BATCH_SIZE: usize = 10_000;
+
+const WorkQueue = struct {
+    next: std.atomic.Value(usize) = .init(0),
+    total: usize,
+    seed: u64,
+};
+
+fn worker(
+    queue: *WorkQueue,
+    output: *Stats,
+) void {
+    var stats: Stats = .{};
+
+    while (true) {
+        // Atomically claim the next batch.
+        const start = queue.next.fetchAdd(
+            BATCH_SIZE,
+            .monotonic,
+        );
+
+        // Stop when all work has been claimed.
+        if (start >= queue.total) {
+            break;
+        }
+
+        const count = @min(
+            BATCH_SIZE,
+            queue.total - start,
+        );
+
+        // Assign a deterministic seed to each batch.
+        const batch_id: u64 =
+            @intCast(start / BATCH_SIZE);
+
+        const batch_seed = queue.seed +%
+            (batch_id *% 0x9E3779B97F4A7C15);
+
+        var prng: std.Random.DefaultPrng =
+            .init(batch_seed);
+
+        const random = prng.random();
+
+        // Process the entire batch locally.
+        for (0..count) |_| {
+            simulate(random, &stats) catch {
+                stats.errors += 1;
+            };
+        }
+    }
+
+    output.* = stats;
+}
+
+
+
+pub fn main(init: std.process.Init) !void {
+    const allocator = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(allocator);
+
+    const workers: usize = if (args.len > 1)
+        try std.fmt.parseUnsigned(usize, args[1], 10)
+    else
+        try std.Thread.getCpuCount();
+
+    const battles: usize = if (args.len > 2)
+        try std.fmt.parseUnsigned(usize, args[2], 10)
+    else
+        10_000_000;
+
+    const seed: u64 = if (args.len > 3)
+        try std.fmt.parseUnsigned(u64, args[3], 10)
+    else
+        12345;
+
+    if (workers == 0 or battles == 0 or workers > battles) {
+        return error.InvalidArguments;
+    }
+
+    const threads = try allocator.alloc(
+        std.Thread,
+        workers,
+    );
+    defer allocator.free(threads);
+
+    const results = try allocator.alloc(
+        Stats,
+        workers,
+    );
+    defer allocator.free(results);
+
+    var queue: WorkQueue = .{
+        .total = battles,
+        .seed = seed,
     };
 
-    var out = std.Io.File.stdout().writer(init.io, &.{});
-    try out.interface.print("Battle {s} after {d} turns\n", .{ msg, battle.turn });
+    std.debug.print(
+        "===== DYNAMIC PARALLEL BENCHMARK =====\n",
+        .{},
+    );
+
+    std.debug.print("Workers:       {d}\n", .{workers});
+    std.debug.print("Battles:       {d}\n", .{battles});
+    std.debug.print("Seed:          {d}\n", .{seed});
+    std.debug.print("Batch size:    {d}\n", .{BATCH_SIZE});
+
+    // Warmup uses a separate queue.
+    var warmup_queue: WorkQueue = .{
+        .total = 1000,
+        .seed = seed,
+    };
+
+    var warmup_stats: Stats = .{};
+    worker(&warmup_queue, &warmup_stats);
+
+    std.debug.print("Starting simulation...\n\n", .{});
+
+    const start = std.Io.Clock.awake.now(init.io);
+
+    var spawned: usize = 0;
+
+    errdefer {
+        for (threads[0..spawned]) |thread| {
+            thread.join();
+        }
+    }
+
+    // Start all workers with the same shared queue.
+    for (0..workers) |i| {
+        threads[i] = try std.Thread.spawn(
+            .{},
+            worker,
+            .{
+                &queue,
+                &results[i],
+            },
+        );
+
+        spawned += 1;
+    }
+
+    // Wait for all workers to finish.
+    for (threads) |thread| {
+        thread.join();
+    }
+
+    spawned = 0;
+
+    const elapsed_ns =
+        start.untilNow(init.io, .awake).toNanoseconds();
+
+    var stats: Stats = .{};
+
+    std.debug.print(
+        "===== WORKER DISTRIBUTION =====\n",
+        .{},
+    );
+
+    for (results, 0..) |result, i| {
+        const completed =
+            result.wins +
+            result.losses +
+            result.ties +
+            result.errors;
+
+        std.debug.print(
+            "Worker {d}: {d} battles\n",
+            .{ i + 1, completed },
+        );
+
+        stats.wins += result.wins;
+        stats.losses += result.losses;
+        stats.ties += result.ties;
+        stats.errors += result.errors;
+        stats.turns += result.turns;
+    }
+
+    const completed =
+        stats.wins +
+        stats.losses +
+        stats.ties +
+        stats.errors;
+
+    if (completed != battles) {
+        return error.IncorrectBattleCount;
+    }
+
+    const elapsed =
+        @as(f64, @floatFromInt(elapsed_ns)) / 1e9;
+
+    const battle_count =
+        @as(f64, @floatFromInt(battles));
+
+    const turn_count =
+        @as(f64, @floatFromInt(stats.turns));
+
+    const throughput = battle_count / elapsed;
+
+    const baseline: f64 = 132452.0;
+    const static_baseline: f64 = 1166890.0;
+
+    const speedup = throughput / baseline;
+
+    const efficiency = speedup /
+        @as(f64, @floatFromInt(workers)) * 100.0;
+
+    const static_improvement =
+        (throughput / static_baseline - 1.0) * 100.0;
+
+    std.debug.print(
+        "\n===== DYNAMIC BENCHMARK RESULTS =====\n",
+        .{},
+    );
+
+    std.debug.print("Workers:       {d}\n", .{workers});
+    std.debug.print("Battles:       {d}\n", .{completed});
+    std.debug.print("Elapsed:       {d:.3} seconds\n", .{elapsed});
+    std.debug.print("Battles/sec:   {d:.0}\n", .{throughput});
+    std.debug.print("Turns/sec:     {d:.0}\n", .{turn_count / elapsed});
+    std.debug.print("Average turns: {d:.2}\n", .{turn_count / battle_count});
+
+    std.debug.print("Player 1 wins: {d}\n", .{stats.wins});
+    std.debug.print("Player 2 wins: {d}\n", .{stats.losses});
+    std.debug.print("Ties:          {d}\n", .{stats.ties});
+    std.debug.print("Errors:        {d}\n", .{stats.errors});
+
+    std.debug.print("Speedup:       {d:.2}x\n", .{speedup});
+    std.debug.print("Efficiency:    {d:.2}%\n", .{efficiency});
+
+    std.debug.print(
+        "Vs static:     {d:.2}%\n",
+        .{static_improvement},
+    );
 }
